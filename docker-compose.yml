@@ -1,4 +1,4 @@
-name: jusnity-lab-d27-main
+name: jusnity-lab-d27-solution
 
 # 構成（教材用。すべて架空）
 #   devbox  : 開発者の端末役。開発アプリ（HTTP）と簡易キャッシュが動く
@@ -7,7 +7,9 @@ name: jusnity-lab-d27-main
 #   scanner : インターネット側の探索役。wan にだけつながる（演習の前提なので消さない）
 #
 # ホストへ公開するのは devbox の HTTP だけで、公開先は 127.0.0.1 に限る。
-# 「0.0.0.0 で待ち受ける」状態は、ホストではなく端末役コンテナの中で再現している。
+#
+# 認証情報の既定値は教材用。実際に使うときはシェルの環境変数か .env（コミットしない）で値を与え、
+# 定期的に変える（LAB_DB_SUPERUSER_PASSWORD / LAB_DB_APP_PASSWORD / LAB_CACHE_PASSWORD）。
 
 services:
   devbox:
@@ -16,10 +18,13 @@ services:
       LAB_DB_HOST: 127.0.0.1
       LAB_DB_PORT: "5432"
       LAB_DB_USER: lab_app
-      LAB_DB_PASSWORD: lab_app_pass_v1
+      # 修正：流出した lab_app_pass_v1 から変えた値（ローテーション）
+      LAB_DB_PASSWORD: ${LAB_DB_APP_PASSWORD:-lab-app-rotated-2026-12}
       LAB_DB_NAME: lab_devdb
       LAB_CACHE_HOST: 127.0.0.1
       LAB_CACHE_PORT: "6379"
+      # 修正：キャッシュのパスワード（cache.conf の requirepass と同じ値を使う）
+      LAB_CACHE_PASSWORD: ${LAB_CACHE_PASSWORD:-lab-cache-rotated-2026-12}
     ports:
       - "127.0.0.1:${LAB_PORT:-21280}:8080"
     networks:
@@ -30,15 +35,18 @@ services:
     network_mode: "service:devbox"
     depends_on:
       - devbox
-    # 教材の脆弱性：DB が端末のすべてのアドレス（0.0.0.0 / ::）で待ち受ける
-    # 接続認証は db/pg_hba.conf（教材の脆弱性：TCP 接続をパスワードなしで受け入れる）
-    command: ["postgres", "-c", "listen_addresses=*", "-c", "hba_file=/etc/postgresql/pg_hba.conf"]
+    # 修正：DB は端末の中（127.0.0.1）だけで待ち受ける。
+    # 接続認証は db/pg_hba.conf（修正：TCP は 127.0.0.1 から scram-sha-256 だけ、ほかは拒否）
+    command: ["postgres", "-c", "listen_addresses=127.0.0.1", "-c", "hba_file=/etc/postgresql/pg_hba.conf"]
     environment:
       POSTGRES_DB: lab_devdb
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
+      # 修正：流出した既定の postgres から変えた値
+      POSTGRES_PASSWORD: ${LAB_DB_SUPERUSER_PASSWORD:-lab-su-rotated-2026-12}
+      LAB_DB_APP_PASSWORD: ${LAB_DB_APP_PASSWORD:-lab-app-rotated-2026-12}
     volumes:
       - ./db/init.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
+      - ./db/02_app_role.sh:/docker-entrypoint-initdb.d/02_app_role.sh:ro
       - ./db/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d lab_devdb"]

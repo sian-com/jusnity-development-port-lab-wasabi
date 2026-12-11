@@ -16,7 +16,7 @@ import lab_cache
 import lab_pg
 
 SERVICE_ID = "jusnity-devport-lab"
-LAB_VARIANT = "vulnerable-main"
+LAB_VARIANT = "hardened-solution"
 
 DB = {
     "host": os.environ.get("LAB_DB_HOST", "127.0.0.1"),

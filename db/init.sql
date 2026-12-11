@@ -17,7 +17,7 @@ INSERT INTO test_orders VALUES
     ('T-0003', '鈴木 一郎', '東京都サンプル区架空台7-8-9', '090-0000-0033', 'ichiro.suzuki@example.invalid', 'デモ商品C', 560);
 
 -- 連携先の認証情報
--- 教材の脆弱性：本番で使っている値（を模した架空の値）を、そのまま開発 DB に複製している
+-- 修正：開発 DB にはダミー値だけを置く（本番の値と紐付かない。開発では本番の連携先を呼ばない）
 CREATE TABLE partner_credentials (
     partner_code  TEXT PRIMARY KEY,
     partner_label TEXT NOT NULL,
@@ -27,12 +27,12 @@ CREATE TABLE partner_credentials (
 );
 
 INSERT INTO partner_credentials VALUES
-    ('mall_a', 'デモモールA', 'demo-prodshared-apikey-mall-a-0001', 'demo-prodshared-appid-mall-a-0001', '本番の値を複製'),
-    ('mall_b', 'デモモールB', 'demo-prodshared-apikey-mall-b-0002', 'demo-prodshared-appid-mall-b-0002', '本番の値を複製'),
-    ('ship_c', 'デモ配送C',   'demo-prodshared-apikey-ship-c-0003', 'demo-prodshared-appid-ship-c-0003', '本番の値を複製');
+    ('mall_a', 'デモモールA', 'dummy-apikey-mall-a', 'dummy-appid-mall-a', 'ダミー値（本番と無関係）'),
+    ('mall_b', 'デモモールB', 'dummy-apikey-mall-b', 'dummy-appid-mall-b', 'ダミー値（本番と無関係）'),
+    ('ship_c', 'デモ配送C',   'dummy-apikey-ship-c', 'dummy-appid-ship-c', 'ダミー値（本番と無関係）');
 
 -- 管理者アカウント
--- 教材の脆弱性：本番と同じソルト・同じパスワードから作ったハッシュ（ソルト付き SHA-256）を開発 DB に置いている
+-- 修正：ソルトもパスワードも開発専用のダミー値から作る（本番のハッシュと一致しない）
 CREATE TABLE admin_accounts (
     login         TEXT PRIMARY KEY,
     password_salt TEXT NOT NULL,
@@ -42,10 +42,11 @@ CREATE TABLE admin_accounts (
 INSERT INTO admin_accounts (login, password_salt, password_hash)
 SELECT login, salt, encode(sha256(convert_to(salt || pass, 'UTF8')), 'hex')
 FROM (VALUES
-    ('admin_alpha', 'demo-prodsalt-a1', 'demo-prod-admin-pass-a'),
-    ('admin_bravo', 'demo-prodsalt-b2', 'demo-prod-admin-pass-b')
+    ('admin_alpha', 'dummy-salt-a1', 'dummy-password-not-for-login-a'),
+    ('admin_bravo', 'dummy-salt-b2', 'dummy-password-not-for-login-b')
 ) AS v(login, salt, pass);
 
--- アプリ用のロール（パスワードは作成時のまま一度も変えていない）
-CREATE ROLE lab_app LOGIN PASSWORD 'lab_app_pass_v1';
+-- アプリ用のロール
+-- 修正：パスワードはここに書かず、02_app_role.sh が環境変数 LAB_DB_APP_PASSWORD から設定する
+CREATE ROLE lab_app LOGIN;
 GRANT SELECT ON test_orders, partner_credentials TO lab_app;
