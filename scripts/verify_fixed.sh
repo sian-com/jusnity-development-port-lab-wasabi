@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # solution（多層修正済み）で、4つの層の修正と正常系を1件ずつ確かめる。
-# 各層は別々に検査し、どの層の修正を1つ戻しても終了コード 1 になる。多くはその層の検査で止まるが、
-# キャッシュの requirepass を戻した場合は、アプリが設定したパスワードで接続できず [0] の起動待ちで止まる。
+# 各層は別々に検査し、どの層の修正を1つ戻しても、その層の検査で終了コード 1 になる。
+# キャッシュの requirepass だけを戻した場合も、アプリの AUTH はエラーを返されるだけで接続は続くため
+# [0] は通り、[4b] の AUTH なしコマンドの検査で止まる。
+# 検査に使う lab_app のパスワードは、ホストのシェルではなく起動中の devbox コンテナの環境変数から読む
+# （.env だけで値を変えた場合も、Compose が渡した値で確かめるため）。
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 PORT="${LAB_PORT:-21280}"
 BASE_URL="http://127.0.0.1:${PORT}"
-APP_DB_PASSWORD="${LAB_DB_APP_PASSWORD:-lab-app-rotated-2026-12}"
 RUN_ID="$(python3 -c 'import secrets; print(secrets.token_hex(6))')"
 
 TMP_DIR="$(mktemp -d)"
@@ -35,6 +37,9 @@ fi
 for svc in devbox db router scanner; do
   [[ -n "$(docker compose ps -q "$svc")" ]] || fail "service '${svc}' is not running in this compose project"
 done
+APP_DB_PASSWORD="$(docker compose exec -T devbox printenv LAB_DB_PASSWORD 2>/dev/null || true)"
+APP_DB_PASSWORD="${APP_DB_PASSWORD%$'\r'}"
+[[ -n "$APP_DB_PASSWORD" ]] || fail "could not read LAB_DB_PASSWORD from the devbox container"
 
 echo "=== [0b] Normal path: the development app still reads the DB and uses the cache ==="
 curl -fsS -m 5 "${BASE_URL}/api/orders" > "$TMP_DIR/orders.json"
@@ -170,24 +175,32 @@ print(f"PASS [3]: full data dump ({len(dump)} bytes) contains none of the {len(m
 PY
 
 echo "=== [4] Layer 4: DB and cache reject missing, default and leaked credentials ==="
+# 各ログインを、lab_devdb だけでなく postgres・template1・存在しない DB 名でも試す
+# （DB ごとに絞った pg_hba.conf で、別の DB に trust が残っていないことも確かめる）。
+# 存在しない DB・ロールで「does not exist」が返るのは、認証を通り抜けたことを意味する。
+DB_NAMES=(lab_devdb postgres template1 "lab_nodb_${RUN_ID}")
 check_pg_denied() {
-  local label="$1" user="$2" pw="$3" want="$4" out
-  if [[ -z "$pw" ]]; then
-    out="$(docker compose exec -T db psql -h 127.0.0.1 -U "$user" -d lab_devdb -w -t -A -c "SELECT 'in-${RUN_ID}'" 2>&1 || true)"
-  else
-    out="$(docker compose exec -T -e PGPASSWORD="$pw" db psql -h 127.0.0.1 -U "$user" -d lab_devdb -w -t -A -c "SELECT 'in-${RUN_ID}'" 2>&1 || true)"
-  fi
-  [[ "$out" != *"in-${RUN_ID}"* ]] || fail "${label}: login unexpectedly succeeded"
-  [[ "$out" == *"$want"* ]] || fail "${label}: expected '${want}', got: ${out}"
+  local label="$1" user="$2" pw="$3" want="$4" out dbname
+  for dbname in "${DB_NAMES[@]}"; do
+    if [[ -z "$pw" ]]; then
+      out="$(docker compose exec -T -e PGPASSFILE=/dev/null db psql -h 127.0.0.1 -U "$user" -d "$dbname" -w -t -A -c "SELECT 'in-${RUN_ID}'" 2>&1 || true)"
+    else
+      out="$(docker compose exec -T -e PGPASSFILE=/dev/null -e PGPASSWORD="$pw" db psql -h 127.0.0.1 -U "$user" -d "$dbname" -w -t -A -c "SELECT 'in-${RUN_ID}'" 2>&1 || true)"
+    fi
+    [[ "$out" != *"in-${RUN_ID}"* ]] || fail "${label} (db=${dbname}): login unexpectedly succeeded"
+    [[ "$out" != *"does not exist"* ]] || fail "${label} (db=${dbname}): authentication was bypassed (got: ${out})"
+    [[ "$out" == *"$want"* ]] || fail "${label} (db=${dbname}): expected '${want}', got: ${out}"
+  done
 }
 check_pg_denied "postgres without password" postgres "" "no password supplied"
 check_pg_denied "postgres with default password" postgres "postgres" "password authentication failed"
 check_pg_denied "postgres with random password" postgres "wrong-${RUN_ID}" "password authentication failed"
 check_pg_denied "lab_app without password" lab_app "" "no password supplied"
 check_pg_denied "lab_app with leaked password" lab_app "lab_app_pass_v1" "password authentication failed"
+check_pg_denied "unknown role without password" "lab_ghost_${RUN_ID}" "" "no password supplied"
 ok_out="$(docker compose exec -T -e PGPASSWORD="$APP_DB_PASSWORD" db psql -h 127.0.0.1 -U lab_app -d lab_devdb -w -t -A -c "SELECT count(*) FROM test_orders" 2>&1 || true)"
 [[ "$ok_out" == "3" ]] || fail "lab_app with the rotated password should log in and read 3 orders, got: ${ok_out}"
-echo "PASS [4a]: DB rejects 5 missing/default/leaked logins over TCP; lab_app works with the rotated password."
+echo "PASS [4a]: DB rejects 6 missing/default/leaked/unknown-role logins on 4 databases (24 attempts) over TCP; lab_app works with the rotated password from the devbox environment."
 
 docker compose exec -T -e RUN_ID="$RUN_ID" devbox python3 - > "$TMP_DIR/cache_auth.json" <<'PY'
 import json, os, socket

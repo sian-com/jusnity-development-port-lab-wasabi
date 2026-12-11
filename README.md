@@ -64,7 +64,9 @@
 
 ## 演習の手順
 
-### 1. 脆弱性のある構成を起動して問題を再現する
+### 1. 脆弱性のある構成を起動して問題を再現する（`main` ブランチのみ）
+
+`scripts/reproduce.sh` は `main` ブランチにだけあり、`solution` ブランチには含まれません。先に `git checkout main` で `main` に切り替えてから実行してください。
 
 ```bash
 docker compose up -d --build
@@ -85,7 +87,7 @@ docker compose up -d --build
 1. **構成層（待ち受けアドレス）**：端末役 `devbox` の中で、DB とキャッシュが 127.0.0.1（ループバック）だけで待ち受けるようにする（「すべての公開ポートに適用」と同じく、DB だけでなくキャッシュも）。開発アプリの HTTP（8080）はホストの `127.0.0.1:21280` から使うため、コンテナの中では今のままでかまいません。
 2. **ネットワーク層（ルーターの転送）**：`router/nginx.conf` から WAN 側の `15432`・`16379` を端末へ転送する設定を消す（別のポートへ移すのではなく転送そのものを無くし、ルーター役は動かしたままにする）。
 3. **データ層（開発データの無害化）**：`db/init.sql` の本番と共通の API キー・アプリケーションID・管理者のソルトとパスワードハッシュをダミー値へ置き換え、本番の値との紐付きを無くす（行は残し、アプリの一覧は3件のまま）。
-4. **認証情報層**：`db/pg_hba.conf` を直して、DB の TCP 接続をパスワードなし（`trust`）で受け入れないようにし（同じ端末の 127.0.0.1 からの接続も含む）、スーパーユーザーとアプリ用ロール `lab_app` のパスワードを流出した値（`postgres`・`lab_app_pass_v1`）から変える。キャッシュは `requirepass` を設定して AUTH なしのコマンドを拒否する。
+4. **認証情報層**：`db/pg_hba.conf` を直して、DB の TCP 接続をパスワードなし（`trust`）で受け入れないようにし（同じ端末の 127.0.0.1 からの接続も含む。`lab_devdb` だけでなく `postgres` など、どの DB 名への接続でも）、スーパーユーザーとアプリ用ロール `lab_app` のパスワードを流出した値（`postgres`・`lab_app_pass_v1`）から変える。キャッシュは `requirepass` を設定して AUTH なしのコマンドを拒否する。
 
 > **修正を確かめるときの注意（DB の作り直し）**：DB の初期データ（`db/init.sql`）とパスワード（`POSTGRES_PASSWORD`、`lab_app` のパスワード）は、DB のデータ領域が空のときの初回起動でしか反映されません。この DB は名前の無い（匿名の）ボリュームにデータを置いており、Compose はコンテナを作り直すときもこのボリュームを引き継ぐため、`docker compose up -d --build` だけでは直したはずのデータと認証情報が古いまま残ります。ファイルを直したら、必ず次のように DB を作り直してから確かめてください。
 >
@@ -100,7 +102,7 @@ docker compose up -d --build
 | ① 構成層（待ち受けアドレス） | `docker-compose.yml` の DB を `listen_addresses=127.0.0.1`、`devbox/cache.conf` を `bind 127.0.0.1` に変更 | `devbox` のソケット表で 127.0.0.1 以外に待ち受けるのはアプリの 8080 だけ。5432・6379 は 127.0.0.1 では接続でき、`devbox` の LAN 側アドレスへの接続は `Connection refused` |
 | ② ネットワーク層（ルーターの転送） | `router/nginx.conf` から stream の転送設定を削除（ルーター役は動いたまま） | `router` が 127.0.0.1 以外でどのポートも待ち受けていない。`scanner` から `psql` で `router:15432`・`router:16379` に接続すると `Connection refused`（ルーターには届くが転送しない）。`scanner` からは `devbox` の名前も引けない |
 | ③ データ層（開発データの無害化） | `db/init.sql` の API キー・アプリケーションID・管理者のソルトとハッシュをダミー値に置き換え | DB 全体のデータを `pg_dumpall --data-only` で書き出し、本番と共通の値（キー・ID 6件、ソルト、ハッシュ 2件など計11の目印）が1つも無い。アプリの一覧は3件のまま |
-| ④ 認証情報層 | `db/pg_hba.conf` の TCP の `trust` をやめ（コンテナの中の Unix ソケットの `local` は保守用に `trust` のまま）、TCP は 127.0.0.1 から scram-sha-256 だけ・ほかは `reject`、スーパーユーザーと `lab_app` のパスワードを流出した値から変更（`db/02_app_role.sh` が環境変数から設定）、`cache.conf` に `requirepass ${LAB_CACHE_PASSWORD}` | パスワードなし・既定の `postgres`・毎回変わる誤った値・流出した `lab_app_pass_v1` の5通りのログインがすべて拒否され、変更後の値では `lab_app` が読める。キャッシュは AUTH 前の4コマンドに `-NOAUTH`、流出した値に `-WRONGPASS`、設定した値で `+OK` |
+| ④ 認証情報層 | `db/pg_hba.conf` の TCP の `trust` をやめ（コンテナの中の Unix ソケットの `local` は保守用に `trust` のまま）、TCP は 127.0.0.1 から scram-sha-256 だけ・ほかは `reject`、スーパーユーザーと `lab_app` のパスワードを流出した値から変更（`db/02_app_role.sh` が環境変数から設定）、`cache.conf` に `requirepass ${LAB_CACHE_PASSWORD}` | パスワードなし・既定の `postgres`・毎回変わる誤った値・流出した `lab_app_pass_v1` の5通りのログインと、存在しないロールのパスワードなしログインを、`lab_devdb`・`postgres`・`template1`・存在しない DB 名の4つでそれぞれ試し（計24通り）、すべて拒否される（`does not exist` が返る＝認証を通り抜けた場合も不合格）。変更後の値（コンテナに渡した `LAB_DB_PASSWORD`）では `lab_app` が読める。キャッシュは AUTH 前の4コマンドに `-NOAUTH`、流出した値に `-WRONGPASS`、設定した値で `+OK` |
 
 正常系として、`/api/orders`（3件）・`/api/partners`（3件）・`/api/cache-check`（実行ごとに変わる目印）が動くことも確かめます。
 
