@@ -31,15 +31,15 @@ services:
     depends_on:
       - devbox
     # 教材の脆弱性：DB が端末のすべてのアドレス（0.0.0.0 / ::）で待ち受ける
-    command: ["postgres", "-c", "listen_addresses=*"]
+    # 接続認証は db/pg_hba.conf（教材の脆弱性：TCP 接続をパスワードなしで受け入れる）
+    command: ["postgres", "-c", "listen_addresses=*", "-c", "hba_file=/etc/postgresql/pg_hba.conf"]
     environment:
       POSTGRES_DB: lab_devdb
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
-      # 教材の脆弱性：TCP 接続をパスワードなしで受け入れる
-      POSTGRES_HOST_AUTH_METHOD: trust
     volumes:
       - ./db/init.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
+      - ./db/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d lab_devdb"]
       interval: 2s
