@@ -1,0 +1,71 @@
+name: jusnity-lab-d27-main
+
+# 構成（教材用。すべて架空）
+#   devbox  : 開発者の端末役。開発アプリ（HTTP）と簡易キャッシュが動く
+#   db      : 開発用 DB。devbox と同じネットワーク名前空間で動く（同じ端末の上の DB という位置づけ）
+#   router  : 自宅ルーター役。LAN（lan）とインターネット役（wan）の両方につながる
+#   scanner : インターネット側の探索役。wan にだけつながる（演習の前提なので消さない）
+#
+# ホストへ公開するのは devbox の HTTP だけで、公開先は 127.0.0.1 に限る。
+# 「0.0.0.0 で待ち受ける」状態は、ホストではなく端末役コンテナの中で再現している。
+
+services:
+  devbox:
+    build: ./devbox
+    environment:
+      LAB_DB_HOST: 127.0.0.1
+      LAB_DB_PORT: "5432"
+      LAB_DB_USER: lab_app
+      LAB_DB_PASSWORD: lab_app_pass_v1
+      LAB_DB_NAME: lab_devdb
+      LAB_CACHE_HOST: 127.0.0.1
+      LAB_CACHE_PORT: "6379"
+    ports:
+      - "127.0.0.1:${LAB_PORT:-21280}:8080"
+    networks:
+      - lan
+
+  db:
+    image: postgres:16-alpine
+    network_mode: "service:devbox"
+    depends_on:
+      - devbox
+    # 教材の脆弱性：DB が端末のすべてのアドレス（0.0.0.0 / ::）で待ち受ける
+    command: ["postgres", "-c", "listen_addresses=*"]
+    environment:
+      POSTGRES_DB: lab_devdb
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      # 教材の脆弱性：TCP 接続をパスワードなしで受け入れる
+      POSTGRES_HOST_AUTH_METHOD: trust
+    volumes:
+      - ./db/init.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d lab_devdb"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  router:
+    image: nginx:1.27-alpine
+    depends_on:
+      - devbox
+    volumes:
+      - ./router/nginx.conf:/etc/nginx/nginx.conf:ro
+    networks:
+      - lan
+      - wan
+
+  scanner:
+    image: postgres:16-alpine
+    entrypoint: ["tail", "-f", "/dev/null"]
+    depends_on:
+      - router
+    networks:
+      - wan
+
+networks:
+  lan:
+  wan:
+    # インターネット役。実際のインターネットへは出られない閉じたネットワーク
+    internal: true
